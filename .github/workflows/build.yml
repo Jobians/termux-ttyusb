@@ -26,6 +26,7 @@ jobs:
               cp -r /in/Cargo.* /in/src /in/proot "$HOME/build/"
               cd "$HOME/build"
               sh proot/build.sh
+              dpkg-query -W -f="\${Version}" libtalloc > /out/talloc.version
               pkg install -y rust
               cargo build --release
               cp target/release/ttyusb proot/ttyusb-proot /out/
@@ -48,7 +49,7 @@ jobs:
             "Version: $version" \
             "Architecture: aarch64" \
             "Maintainer: $GITHUB_REPOSITORY_OWNER" \
-            "Depends: libtalloc, termux-api" \
+            "Depends: libtalloc (>= $(cat out/talloc.version)), termux-api" \
             "Description: Use a CH340 or CP210x USB serial adapter as /dev/ttyUSB0" \
             > pkg/DEBIAN/control
           dpkg-deb --root-owner-group -Zxz --build pkg "release/termux-ttyusb_${version}_aarch64.deb"
