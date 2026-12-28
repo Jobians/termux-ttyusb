@@ -40,6 +40,10 @@ impl Chip for Ch340 {
         vendor_out(usb, 0xA1, 0, 0)
     }
     fn set_baud(&self, usb: &Interface, baud: u32) -> Result<()> {
+        // divisor() is only valid in this range
+        if !(46..=3_000_000).contains(&baud) {
+            return Err("unsupported baud rate".into());
+        }
         vendor_out(usb, 0x9A, 0x1312, divisor(baud) | 0x80)?;
         vendor_out(usb, 0x9A, 0x2518, 0x00C3) // 8N1
     }

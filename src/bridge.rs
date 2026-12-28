@@ -43,7 +43,25 @@ fn open_pty() -> Result<(libc::c_int, libc::c_int, String)> {
     }
 }
 
+/// Linux `struct termios2`, which holds the speed as a plain number
+#[repr(C)]
+struct Termios2 {
+    flags: [u32; 4],
+    line: u8,
+    cc: [u8; 19],
+    ispeed: u32,
+    ospeed: u32,
+}
+
+const TCGETS2: u32 = 0x802C_542A;
+
 fn pty_speed(slave: libc::c_int) -> Option<u32> {
+    // Covers every rate, including custom ones such as 74880
+    let mut t2: Termios2 = unsafe { mem::zeroed() };
+    if unsafe { libc::ioctl(slave, TCGETS2 as _, &mut t2) } == 0 {
+        return Some(t2.ospeed);
+    }
+    // Fall back to the standard rates if the ioctl is refused
     let speed = unsafe {
         let mut t: libc::termios = mem::zeroed();
         check(libc::tcgetattr(slave, &mut t)).ok()?;
@@ -137,8 +155,11 @@ pub fn run(args: &[String]) -> Result<i32> {
     while unsafe { libc::kill(parent, 0) } == 0 {
         let mut p = libc::pollfd { fd: master, events: libc::POLLIN, revents: 0 };
         let ready = unsafe { libc::poll(&mut p, 1, 10) };
-        if let Some(new) = pty_speed(slave).filter(|&b| b != baud) {
-            chip.set_baud(&usb, new)?;
+        if let Some(new) = pty_speed(slave).filter(|&b| b != 0 && b != baud) {
+            // A rate the chip rejects must not stop the bridge
+            if let Err(e) = chip.set_baud(&usb, new) {
+                eprintln!("cannot set {new} baud: {e}");
+            }
             baud = new;
         }
         if ready > 0 {
