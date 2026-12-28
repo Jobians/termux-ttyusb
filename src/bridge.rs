@@ -1,8 +1,9 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{env, ffi::CStr, fs, io, mem, ptr, thread};
 
 use nusb::transfer::{Bulk, In, Out};
@@ -11,11 +12,15 @@ use nusb::MaybeFuture;
 use crate::{chip, Result};
 
 const SPEEDS: &[(libc::speed_t, u32)] = &[
+    (libc::B300, 300), (libc::B600, 600), (libc::B1800, 1800),
     (libc::B1200, 1200), (libc::B2400, 2400), (libc::B4800, 4800),
     (libc::B9600, 9600), (libc::B19200, 19200), (libc::B38400, 38400),
     (libc::B57600, 57600), (libc::B115200, 115200), (libc::B230400, 230400),
     (libc::B460800, 460800), (libc::B921600, 921600),
     (libc::B1500000, 1500000), (libc::B2000000, 2000000),
+    (libc::B500000, 500000), (libc::B576000, 576000),
+    (libc::B1000000, 1000000), (libc::B1152000, 1152000),
+    (libc::B2500000, 2500000), (libc::B3000000, 3000000),
 ];
 
 fn check(r: libc::c_int) -> io::Result<libc::c_int> {
@@ -43,25 +48,7 @@ fn open_pty() -> Result<(libc::c_int, libc::c_int, String)> {
     }
 }
 
-/// Linux `struct termios2`, which holds the speed as a plain number
-#[repr(C)]
-struct Termios2 {
-    flags: [u32; 4],
-    line: u8,
-    cc: [u8; 19],
-    ispeed: u32,
-    ospeed: u32,
-}
-
-const TCGETS2: u32 = 0x802C_542A;
-
 fn pty_speed(slave: libc::c_int) -> Option<u32> {
-    // Covers every rate, including custom ones such as 74880
-    let mut t2: Termios2 = unsafe { mem::zeroed() };
-    if unsafe { libc::ioctl(slave, TCGETS2 as _, &mut t2) } == 0 {
-        return Some(t2.ospeed);
-    }
-    // Fall back to the standard rates if the ioctl is refused
     let speed = unsafe {
         let mut t: libc::termios = mem::zeroed();
         check(libc::tcgetattr(slave, &mut t)).ok()?;
@@ -93,7 +80,17 @@ pub fn run(args: &[String]) -> Result<i32> {
     let chip = chip::detect(desc.vendor_id(), desc.product_id())?;
     let usb = device.detach_and_claim_interface(0).wait()?;
 
+    // Event log, off unless TTYUSB_DEBUG=1
+    let debug = env::var("TTYUSB_DEBUG").is_ok_and(|v| v == "1");
+    let start = Instant::now();
+    let log = move |event: std::fmt::Arguments| {
+        if debug {
+            eprintln!("[{:.3}] {event}", start.elapsed().as_secs_f64());
+        }
+    };
+
     let (master, slave, path) = open_pty()?;
+    log(format_args!("adapter {:04x}:{:04x} on {path}", desc.vendor_id(), desc.product_id()));
     chip.init(&usb)?;
     chip.set_baud(&usb, 115200)?;
     chip.set_lines(&usb, false, false)?;
@@ -121,6 +118,9 @@ pub fn run(args: &[String]) -> Result<i32> {
     });
     thread::spawn(move || {
         for data in rx {
+            if !data.is_empty() {
+                log(format_args!("rx {} bytes", data.len()));
+            }
             if let Err(e) = write_all(master, &data) {
                 eprintln!("pty write error: {e}");
                 std::process::exit(1);
@@ -128,16 +128,37 @@ pub fn run(args: &[String]) -> Result<i32> {
         }
     });
 
-    // DTR/RTS requests from ttyusb-proot
+    // Line, break and custom speed requests from ttyusb-proot
     let server = TcpListener::bind("127.0.0.1:2218")?;
     let (lines_chip, lines_usb) = (Arc::clone(&chip), usb.clone());
+    let custom = Arc::new(AtomicU32::new(0));
+    let requested = Arc::clone(&custom);
     thread::spawn(move || {
         for mut conn in server.incoming().flatten() {
-            let mut msg = [0u8; 4]; // "1 0\n"
+            let mut msg = [0u8; 9]; // command, 7 digits, newline
             if conn.read_exact(&mut msg).is_err() {
                 continue;
             }
-            match lines_chip.set_lines(&lines_usb, msg[0] == b'1', msg[2] == b'1') {
+            let number = std::str::from_utf8(&msg[1..8]).ok();
+            let Some(value) = number.and_then(|n| n.parse::<u32>().ok()) else {
+                continue;
+            };
+            match msg[0] {
+                b'L' => log(format_args!("DTR={} RTS={}", value & 1, value >> 1 & 1)),
+                b'B' => log(format_args!("break {}", if value != 0 { "on" } else { "off" })),
+                b'S' => log(format_args!("custom speed requested: {value}")),
+                _ => {}
+            }
+            let done = match msg[0] {
+                b'L' => lines_chip.set_lines(&lines_usb, value & 1 != 0, value & 2 != 0),
+                b'B' => lines_chip.set_break(&lines_usb, value != 0),
+                b'S' => {
+                    requested.store(value, Ordering::SeqCst);
+                    Ok(())
+                }
+                _ => continue,
+            };
+            match done {
                 Ok(()) => drop(conn.write_all(b"k")),
                 Err(e) => eprintln!("USB control error: {e}"),
             }
@@ -155,7 +176,10 @@ pub fn run(args: &[String]) -> Result<i32> {
     while unsafe { libc::kill(parent, 0) } == 0 {
         let mut p = libc::pollfd { fd: master, events: libc::POLLIN, revents: 0 };
         let ready = unsafe { libc::poll(&mut p, 1, 10) };
-        if let Some(new) = pty_speed(slave).filter(|&b| b != 0 && b != baud) {
+        // A custom rate has no termios code, so it comes from ttyusb-proot
+        let new = pty_speed(slave).unwrap_or_else(|| custom.load(Ordering::SeqCst));
+        if new != 0 && new != baud {
+            log(format_args!("baud {baud} -> {new}"));
             // A rate the chip rejects must not stop the bridge
             if let Err(e) = chip.set_baud(&usb, new) {
                 eprintln!("cannot set {new} baud: {e}");
@@ -167,6 +191,7 @@ pub fn run(args: &[String]) -> Result<i32> {
             if n <= 0 {
                 break;
             }
+            log(format_args!("tx {n} bytes"));
             ep_out.submit(data[..n as usize].to_vec().into());
             ep_out
                 .wait_next_complete(Duration::from_secs(5))

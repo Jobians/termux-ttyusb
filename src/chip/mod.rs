@@ -16,6 +16,7 @@ pub trait Chip: Send + Sync {
     fn init(&self, usb: &Interface) -> Result<()>;
     fn set_baud(&self, usb: &Interface, baud: u32) -> Result<()>;
     fn set_lines(&self, usb: &Interface, dtr: bool, rts: bool) -> Result<()>;
+    fn set_break(&self, usb: &Interface, on: bool) -> Result<()>;
 }
 
 pub fn detect(vendor: u16, product: u16) -> Result<Arc<dyn Chip>> {

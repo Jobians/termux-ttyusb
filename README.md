@@ -97,12 +97,18 @@ Stay in Termux until the command finishes, so Android does not kill or pause it,
 - **ESP32: `Failed to connect` from esptool**: hold **BOOT**, tap **EN**, release **BOOT**, and add `--before no-reset`.
 - **`Failed to get VID/PID`**: this note from esptool is harmless.
 
-The bridge log is in `$TMPDIR/ttyusb.log`. Include it when reporting a problem.
+The bridge log is in `$TMPDIR/ttyusb.log`. It only holds errors unless you turn on event logging:
+
+```sh
+TTYUSB_DEBUG=1 ttyusb COMMAND [ARGS...]
+```
+
+This also logs speed changes, DTR/RTS, break and byte counts (not the data itself). Include the log when reporting a problem.
 
 ## Limitations
 
 - 8N1 only
-- No CTS, DSR or DCD input, and no break signal
+- No CTS, DSR or DCD input, and no flow control calls (`tcflow`)
 - One board at a time
 - No FTDI or native USB (CDC-ACM) support
 

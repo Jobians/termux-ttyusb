@@ -1,4 +1,7 @@
-use nusb::Interface;
+use std::time::Duration;
+
+use nusb::transfer::{ControlIn, ControlType, Recipient};
+use nusb::{Interface, MaybeFuture};
 
 use super::{vendor_out, Chip};
 use crate::Result;
@@ -50,5 +53,29 @@ impl Chip for Ch340 {
     fn set_lines(&self, usb: &Interface, dtr: bool, rts: bool) -> Result<()> {
         let bits = u16::from(dtr) * 0x20 | u16::from(rts) * 0x40;
         vendor_out(usb, 0xA4, !bits, 0)
+    }
+    /// As in Linux drivers/usb/serial/ch341.c
+    fn set_break(&self, usb: &Interface, on: bool) -> Result<()> {
+        const REGS: u16 = 0x1805; // line control and break registers
+        let read = ControlIn {
+            control_type: ControlType::Vendor,
+            recipient: Recipient::Device,
+            request: 0x95,
+            value: REGS,
+            index: 0,
+            length: 2,
+        };
+        let data = usb.control_in(read, Duration::from_secs(1)).wait()?;
+        let &[mut brk, mut lcr] = &data[..] else {
+            return Err("cannot read break register".into());
+        };
+        if on {
+            brk &= !0x01;
+            lcr &= !0x40; // TX off
+        } else {
+            brk |= 0x01;
+            lcr |= 0x40;
+        }
+        vendor_out(usb, 0x9A, REGS, u16::from_le_bytes([brk, lcr]))
     }
 }

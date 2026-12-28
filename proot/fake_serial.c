@@ -2,6 +2,7 @@
  * GPL-2.0-or-later, like PRoot. */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -22,6 +23,21 @@
 
 /* One adapter, so one line state for all traced processes */
 static int lines = TIOCM_DTR | TIOCM_RTS;
+static unsigned int custom_speed;
+
+/* The termios2 ABI, spelled out to keep clear of <asm/termbits.h> */
+#define FAKE_TCGETS2  0x802c542aU
+#define FAKE_TCSETS2  0x402c542bU
+#define FAKE_TCSETSW2 0x402c542cU
+#define FAKE_TCSETSF2 0x402c542dU
+#define SPEED_MASK    0010017	/* CBAUD */
+#define SPEED_OTHER   0010000	/* BOTHER */
+
+struct fake_termios2 {
+	unsigned int iflag, oflag, cflag, lflag;
+	unsigned char line, cc[19];
+	unsigned int ispeed, ospeed;
+};
 
 static bool is_fake(const Tracee *tracee, int fd)
 {
@@ -34,19 +50,21 @@ static bool is_fake(const Tracee *tracee, int fd)
 		&& S_ISCHR(a.st_mode) && a.st_rdev == b.st_rdev;
 }
 
-static void notify(void)
+/* Commands: L = DTR (1) and RTS (2), B = break on/off, S = custom speed */
+static void notify(char command, unsigned int value)
 {
 	struct sockaddr_in sa;
 	struct timeval wait = { 2, 0 };
-	char msg[8], ack;
+	char msg[16], ack;
 	int n, s;
 
 	memset(&sa, 0, sizeof sa);
 	sa.sin_family = AF_INET;
 	sa.sin_port = htons(2218);
 	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-	n = snprintf(msg, sizeof msg, "%d %d\n",
-		     !!(lines & TIOCM_DTR), !!(lines & TIOCM_RTS));
+	if (value > 9999999)
+		value = 9999999;
+	n = snprintf(msg, sizeof msg, "%c%07u\n", command, value);
 
 	s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (s >= 0)
@@ -54,12 +72,72 @@ static void notify(void)
 	if (s < 0 || connect(s, (struct sockaddr *)&sa, sizeof sa)
 	    || send(s, msg, n, MSG_NOSIGNAL) != n
 	    || recv(s, &ack, 1, 0) != 1)
-		fprintf(stderr, "fake_serial: bridge not responding\n");
+		fprintf(stderr, "fake_serial: bridge request failed\n");
 	if (s >= 0)
 		close(s);
 }
 
-/* Returns 1 if handled, 0 if not ours, -errno on error */
+/* Pauses every traced process, so the length is capped */
+static void send_break(unsigned int ms)
+{
+	notify('B', 1);
+	usleep((ms > 5000 ? 5000 : ms) * 1000);
+	notify('B', 0);
+}
+
+static unsigned int speed_of(unsigned int cflag)
+{
+	static const unsigned int low[] = {
+		0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800,
+		2400, 4800, 9600, 19200, 38400 };
+	static const unsigned int high[] = {
+		57600, 115200, 230400, 460800, 500000, 576000, 921600,
+		1000000, 1152000, 1500000, 2000000, 2500000, 3000000,
+		3500000, 4000000 };
+	unsigned int code = cflag & SPEED_MASK;
+
+	if (code == SPEED_OTHER)
+		return custom_speed;
+	return code < 16 ? low[code] : high[code - SPEED_OTHER - 1];
+}
+
+static int get_termios2(Tracee *tracee, word_t addr)
+{
+	struct fake_termios2 t;
+	int fd, status;
+
+	memset(&t, 0, sizeof t);
+	fd = open(getenv("FAKE_TTY"), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	/* TCGETS is allowed and fills everything except the two speeds */
+	status = ioctl(fd, TCGETS, &t) < 0 ? -errno : 0;
+	close(fd);
+	if (status < 0)
+		return status;
+	t.ispeed = t.ospeed = speed_of(t.cflag);
+	status = write_data(tracee, addr, &t, sizeof t);
+	return status < 0 ? status : 1;
+}
+
+/* Turns the call into its allowed termios form, which the kernel runs */
+static int set_termios2(Tracee *tracee, word_t addr, word_t plain)
+{
+	struct fake_termios2 t;
+	int status;
+
+	status = read_data(tracee, &t, addr, sizeof t);
+	if (status < 0)
+		return status;
+	if ((t.cflag & SPEED_MASK) == SPEED_OTHER) {
+		custom_speed = t.ospeed;
+		notify('S', custom_speed);
+	}
+	poke_reg(tracee, SYSARG_2, plain);
+	return 0;
+}
+
+/* Returns 1 if handled, 0 to let the kernel run it, -errno on error */
 static int emulate(Tracee *tracee)
 {
 	Sysnum num = get_sysnum(tracee, ORIGINAL);
@@ -75,19 +153,49 @@ static int emulate(Tracee *tracee)
 		return 1;
 
 	request = (unsigned int) peek_reg(tracee, CURRENT, SYSARG_2);
-	addr = peek_reg(tracee, CURRENT, SYSARG_3);
+	addr = peek_reg(tracee, CURRENT, SYSARG_3);	/* or a plain number */
 
+	switch (request) {
 	/* Accepted but not enforced. Kept from the kernel so that the flag
 	 * cannot stick to the pty, which the bridge holds open. */
-	if (request == TIOCEXCL || request == TIOCNXCL)
+	case TIOCEXCL:
+	case TIOCNXCL:
+	/* Flow control is accepted but not done */
+	case TCXONC:
 		return 1;
-
-	if (request == TIOCMGET) {
+	case TCSBRK:
+		/* non-zero is tcdrain(): return at once */
+		if ((int) addr == 0)
+			send_break(250);
+		return 1;
+	case TCSBRKP:
+		/* in tenths of a second */
+		send_break((int) addr > 0 ? ((int) addr > 50 ? 50 : (int) addr) * 100 : 250);
+		return 1;
+	case TIOCSBRK:
+		notify('B', 1);
+		return 1;
+	case TIOCCBRK:
+		notify('B', 0);
+		return 1;
+	case FAKE_TCGETS2:
+		return get_termios2(tracee, addr);
+	case FAKE_TCSETS2:
+		return set_termios2(tracee, addr, TCSETS);
+	case FAKE_TCSETSW2:
+		return set_termios2(tracee, addr, TCSETSW);
+	case FAKE_TCSETSF2:
+		return set_termios2(tracee, addr, TCSETSF);
+	case TIOCMGET:
 		status = write_data(tracee, addr, &lines, sizeof lines);
 		return status < 0 ? status : 1;
-	}
-	if (request != TIOCMBIS && request != TIOCMBIC && request != TIOCMSET)
+	case TIOCMBIS:
+	case TIOCMBIC:
+	case TIOCMSET:
+		break;
+	default:
 		return 0;
+	}
 
 	status = read_data(tracee, &value, addr, sizeof value);
 	if (status < 0)
@@ -98,7 +206,7 @@ static int emulate(Tracee *tracee)
 		lines &= ~value;
 	else
 		lines = value;
-	notify();
+	notify('L', (lines & TIOCM_DTR ? 1 : 0) | (lines & TIOCM_RTS ? 2 : 0));
 	return 1;
 }
 

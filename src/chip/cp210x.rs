@@ -14,6 +14,7 @@ pub struct Cp210x;
 
 const IFC_ENABLE: u8 = 0x00;
 const SET_LINE_CTL: u8 = 0x03;
+const SET_BREAK: u8 = 0x05;
 const SET_MHS: u8 = 0x07;
 const SET_BAUDRATE: u8 = 0x1E;
 
@@ -59,5 +60,8 @@ impl Chip for Cp210x {
         // low bits: line states; 0x0300: change both
         let value = 0x0300 | u16::from(dtr) | u16::from(rts) << 1;
         send(usb, SET_MHS, value, &[])
+    }
+    fn set_break(&self, usb: &Interface, on: bool) -> Result<()> {
+        send(usb, SET_BREAK, u16::from(on), &[])
     }
 }
