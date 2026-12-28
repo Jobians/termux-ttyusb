@@ -77,6 +77,11 @@ static int emulate(Tracee *tracee)
 	request = (unsigned int) peek_reg(tracee, CURRENT, SYSARG_2);
 	addr = peek_reg(tracee, CURRENT, SYSARG_3);
 
+	/* Accepted but not enforced. Kept from the kernel so that the flag
+	 * cannot stick to the pty, which the bridge holds open. */
+	if (request == TIOCEXCL || request == TIOCNXCL)
+		return 1;
+
 	if (request == TIOCMGET) {
 		status = write_data(tracee, addr, &lines, sizeof lines);
 		return status < 0 ? status : 1;
