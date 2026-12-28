@@ -77,8 +77,15 @@ pub fn run(args: &[String]) -> Result<i32> {
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
     let device = nusb::Device::from_fd(fd).wait()?;
     let desc = device.device_descriptor();
-    let chip = chip::detect(desc.vendor_id(), desc.product_id())?;
-    let usb = device.detach_and_claim_interface(0).wait()?;
+    let chip = chip::detect(&device)?;
+    let (control, data_number) = chip.interfaces();
+    let usb = device.detach_and_claim_interface(control).wait()?;
+    // CDC-ACM moves the data on a second interface
+    let data_usb = if data_number == control {
+        usb.clone()
+    } else {
+        device.detach_and_claim_interface(data_number).wait()?
+    };
 
     // Event log, off unless TTYUSB_DEBUG=1
     let debug = env::var("TTYUSB_DEBUG").is_ok_and(|v| v == "1");
@@ -95,10 +102,10 @@ pub fn run(args: &[String]) -> Result<i32> {
     chip.set_baud(&usb, 115200)?;
     chip.set_lines(&usb, false, false)?;
 
-    let (addr_in, addr_out, size) = chip.endpoints(&usb)?;
+    let (addr_in, addr_out, size) = chip.endpoints(&data_usb)?;
 
     // USB to pty: keep many reads queued so the chip never overflows
-    let mut ep_in = usb.endpoint::<Bulk, In>(addr_in)?;
+    let mut ep_in = data_usb.endpoint::<Bulk, In>(addr_in)?;
     for _ in 0..64 {
         let buf = ep_in.allocate(size);
         ep_in.submit(buf);
@@ -170,7 +177,7 @@ pub fn run(args: &[String]) -> Result<i32> {
     fs::rename(&tmp, &port_file)?;
 
     // pty to USB, baud changes, and exit when the launcher is gone
-    let mut ep_out = usb.endpoint::<Bulk, Out>(addr_out)?;
+    let mut ep_out = data_usb.endpoint::<Bulk, Out>(addr_out)?;
     let mut baud = 115200;
     let mut data = [0u8; 4096];
     while unsafe { libc::kill(parent, 0) } == 0 {

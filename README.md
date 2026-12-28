@@ -1,6 +1,6 @@
 # termux-ttyusb
 
-Use a CH340 or CP210x USB serial adapter as `/dev/ttyUSB0` in Termux, without root.
+Use a CH340, CP210x or CDC-ACM USB serial device as `/dev/ttyUSB0` in Termux, without root.
 
 ## Requirements
 
@@ -13,6 +13,7 @@ Use a CH340 or CP210x USB serial adapter as `/dev/ttyUSB0` in Termux, without ro
 |---|---|---|
 | CH340 | `1a86:7523` | Tested with ESP32 |
 | CP210x (single port) | `10c4:ea60` | Not tested on hardware |
+| CDC-ACM (native USB, CH343, CH9102) | Any | Not tested on hardware |
 
 ## Installation
 
@@ -109,7 +110,8 @@ This also logs speed changes, DTR/RTS, break and byte counts (not the data itsel
 - 8N1 only
 - No CTS, DSR or DCD input, and no flow control calls (`tcflow`)
 - One board at a time
-- No FTDI or native USB (CDC-ACM) support
+- No FTDI support
+- A native USB board that reconnects on reset ends the session
 
 ## License
 

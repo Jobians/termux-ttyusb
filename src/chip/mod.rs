@@ -1,16 +1,22 @@
+mod cdc;
 mod ch340;
 mod cp210x;
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use nusb::descriptors::TransferType;
 use nusb::transfer::{ControlOut, ControlType, Recipient};
-use nusb::{Interface, MaybeFuture};
+use nusb::{Device, Interface, MaybeFuture};
 
 use crate::Result;
 
 /// What each adapter chip must provide
 pub trait Chip: Send + Sync {
+    /// Returns (control interface, data interface)
+    fn interfaces(&self) -> (u8, u8) {
+        (0, 0)
+    }
     /// Returns (IN address, OUT address, IN packet size)
     fn endpoints(&self, usb: &Interface) -> Result<(u8, u8, usize)>;
     fn init(&self, usb: &Interface) -> Result<()>;
@@ -19,12 +25,35 @@ pub trait Chip: Send + Sync {
     fn set_break(&self, usb: &Interface, on: bool) -> Result<()>;
 }
 
-pub fn detect(vendor: u16, product: u16) -> Result<Arc<dyn Chip>> {
-    match (vendor, product) {
+pub fn detect(device: &Device) -> Result<Arc<dyn Chip>> {
+    let desc = device.device_descriptor();
+    match (desc.vendor_id(), desc.product_id()) {
         (0x1a86, 0x7523) => Ok(Arc::new(ch340::Ch340)),
         (0x10c4, 0xea60) => Ok(Arc::new(cp210x::Cp210x)),
-        _ => Err(format!("unsupported adapter {vendor:04x}:{product:04x}").into()),
+        // anything else is supported if it is a standard serial device
+        (vendor, product) => match cdc::CdcAcm::find(device) {
+            Some(cdc) => Ok(Arc::new(cdc)),
+            None => Err(format!("unsupported adapter {vendor:04x}:{product:04x}").into()),
+        },
     }
+}
+
+/// Reads the bulk endpoints from the interface descriptor
+fn bulk_endpoints(usb: &Interface) -> Result<(u8, u8, usize)> {
+    let desc = usb.descriptors().next().ok_or("no interface descriptor")?;
+    let (mut input, mut output) = (None, None);
+    for e in desc.endpoints() {
+        if e.transfer_type() != TransferType::Bulk {
+            continue;
+        }
+        if e.address() & 0x80 != 0 {
+            input = Some((e.address(), e.max_packet_size()));
+        } else {
+            output = Some(e.address());
+        }
+    }
+    let (input, size) = input.ok_or("no bulk IN endpoint")?;
+    Ok((input, output.ok_or("no bulk OUT endpoint")?, size))
 }
 
 fn vendor_out(usb: &Interface, request: u8, value: u16, index: u16) -> Result<()> {

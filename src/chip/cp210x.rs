@@ -3,11 +3,10 @@
 
 use std::time::Duration;
 
-use nusb::descriptors::TransferType;
 use nusb::transfer::{ControlOut, ControlType, Recipient};
 use nusb::{Interface, MaybeFuture};
 
-use super::Chip;
+use super::{bulk_endpoints, Chip};
 use crate::Result;
 
 pub struct Cp210x;
@@ -34,20 +33,7 @@ fn send(usb: &Interface, request: u8, value: u16, data: &[u8]) -> Result<()> {
 impl Chip for Cp210x {
     /// Addresses differ between models, so read them from the device
     fn endpoints(&self, usb: &Interface) -> Result<(u8, u8, usize)> {
-        let desc = usb.descriptors().next().ok_or("no interface descriptor")?;
-        let (mut input, mut output) = (None, None);
-        for e in desc.endpoints() {
-            if e.transfer_type() != TransferType::Bulk {
-                continue;
-            }
-            if e.address() & 0x80 != 0 {
-                input = Some((e.address(), e.max_packet_size()));
-            } else {
-                output = Some(e.address());
-            }
-        }
-        let (input, size) = input.ok_or("no bulk IN endpoint")?;
-        Ok((input, output.ok_or("no bulk OUT endpoint")?, size))
+        bulk_endpoints(usb)
     }
     fn init(&self, usb: &Interface) -> Result<()> {
         send(usb, IFC_ENABLE, 1, &[])
