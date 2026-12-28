@@ -20,9 +20,8 @@ In Termux:
 
 ```sh
 pkg update
-pkg install curl
-curl -fLO https://github.com/Jobians/termux-ttyusb/releases/download/v0.1.0/termux-ttyusb_0.1.0_aarch64.deb
-apt install ./termux-ttyusb_0.1.0_aarch64.deb
+curl -fLO https://github.com/Jobians/termux-ttyusb/releases/download/v0.2.0/termux-ttyusb_0.2.0_aarch64.deb
+apt install ./termux-ttyusb_0.2.0_aarch64.deb
 ```
 
 Other versions are on the [Releases page](../../releases).

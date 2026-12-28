@@ -68,5 +68,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" release/* \
-            --title "$GITHUB_REF_NAME" --prerelease \
-            --notes "Experimental. 64-bit ARM Termux, CH340 tested; CP210x untested."
+            --title "$GITHUB_REF_NAME" \
+            --notes "64-bit ARM Termux, CH340 tested; CP210x untested."
