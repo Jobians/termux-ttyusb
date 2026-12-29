@@ -4,7 +4,14 @@ version = "0.3.1"
 edition = "2021"
 license = "GPL-2.0-or-later"
 
+[lib]
+crate-type = ["lib", "staticlib"]
+
+[features]
+android = ["dep:boltffi"]
+
 [dependencies]
+boltffi = { version = "=0.33.2", optional = true }
 libc = "0.2"
 nusb = "0.2"
 

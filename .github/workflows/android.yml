@@ -21,6 +21,7 @@ jobs:
         with:
           gradle-version: '8.9'
       - run: rustup target add aarch64-linux-android
+      - run: cargo install boltffi_cli --version 0.33.2 --locked
       - name: Build native libraries
         run: ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME" sh proot/build-android.sh
       - name: Build APK

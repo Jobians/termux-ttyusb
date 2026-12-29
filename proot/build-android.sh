@@ -1,7 +1,7 @@
 #!/bin/sh
 # Cross-compiles the bridge, PRoot and its loader for arm64 Android apps.
 # Needs ANDROID_NDK_ROOT, git, make, curl, python3 and
-# cargo with the aarch64-linux-android target.
+# boltffi_cli 0.33.2 and cargo with the aarch64-linux-android target.
 set -e
 D=$(cd "$(dirname "$0")" && pwd)
 NDK=${ANDROID_NDK_ROOT:?set ANDROID_NDK_ROOT}
@@ -53,8 +53,7 @@ make -C "$W/proot-src/src" proot CC="$CC" LD="$CC" STRIP="$BIN/llvm-strip" \
 cp "$W/proot-src/src/proot" "$OUT/libproot.so"
 cp "$W/proot-src/src/loader/loader" "$OUT/libproot-loader.so"
 "$BIN/llvm-strip" "$OUT/libproot.so" "$OUT/libproot-loader.so"
-CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC" cargo build --release \
-    --manifest-path "$D/../android/jni/Cargo.toml" --target aarch64-linux-android \
-    --target-dir "$W/cargo"
-cp "$W/cargo/aarch64-linux-android/release/libttyusb_jni.so" "$OUT/"
-echo "Built $OUT"
+# Builds the Rust library and generates its Kotlin bindings into dist/android
+(cd "$D/.." && ANDROID_NDK_HOME="$NDK" CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC" \
+    boltffi pack android --release)
+echo "Built $OUT and $D/../dist/android"

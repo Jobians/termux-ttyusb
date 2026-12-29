@@ -1,0 +1,11 @@
+[package]
+name = "ttyusb"
+
+[targets.android]
+output = "dist/android"
+min_sdk = 26
+architectures = ["arm64"]
+cargo_args = ["--features=android"]
+
+[targets.android.kotlin]
+package = "io.ttyusb.ffi"

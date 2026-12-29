@@ -6,4 +6,4 @@ proot/android-build/
 android/.gradle/
 android/*/build/
 android/ttyusb/src/main/jniLibs/
-android/jni/Cargo.lock
+dist/
