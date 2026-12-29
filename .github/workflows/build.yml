@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # history and tags, for the release notes
 
       - name: Build inside Termux
         run: |
@@ -67,6 +69,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          prev=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_REF_NAME^" 2>/dev/null || true)
+          {
+            echo "64-bit ARM Termux, CH340 tested; CP210x, FT232R and CDC-ACM untested."
+            echo
+            git log --no-merges --invert-grep --grep='^Release ' --pretty='- %s' \
+              "${prev:+$prev..}$GITHUB_REF_NAME"
+          } > notes.md
           gh release create "$GITHUB_REF_NAME" release/* \
             --title "$GITHUB_REF_NAME" \
-            --notes "64-bit ARM Termux, CH340 tested; CP210x, FT232R and CDC-ACM untested."
+            --notes-file notes.md
