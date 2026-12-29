@@ -114,6 +114,85 @@ This also logs speed changes, DTR/RTS, break and byte counts (not the data itsel
 - FT232R is the only FTDI chip supported
 - A native USB board that reconnects on reset ends the session
 
+## Android library
+
+<details>
+<summary>Use the serial port in your own Android app (AAR)</summary>
+
+`ttyusb-<version>.aar` gives your own app the same serial port, without Termux. It is attached to [releases](../../releases) that include the Android build. It needs Android 8.0 (API 26) or later on a 64-bit ARM (`arm64-v8a`) device with USB host support.
+
+### Setup
+
+Put the AAR in `app/libs/`, then add to `app/build.gradle`:
+
+```groovy
+android {
+    defaultConfig {
+        minSdk 26
+        ndk { abiFilters "arm64-v8a" }
+    }
+    // PRoot must exist as a file on disk to be run
+    packaging {
+        jniLibs { useLegacyPackaging = true }
+    }
+}
+
+dependencies {
+    implementation files("libs/ttyusb-<version>.aar")
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:2.0.21"
+}
+```
+
+Add to `AndroidManifest.xml`:
+
+```xml
+<uses-feature android:name="android.hardware.usb.host" />
+```
+
+### Usage
+
+Get USB permission with `UsbManager.requestPermission` first. Then, on a background thread:
+
+```java
+try (TtyUsb tty = new TtyUsb(context, device)) {
+    Process process = tty.command(
+            "/system/bin/toybox", "timeout", "10",
+            "/system/bin/toybox", "cat", "/dev/ttyUSB0")
+            .redirectErrorStream(true)
+            .start();
+
+    try (InputStream in = process.getInputStream()) {
+        byte[] data = new byte[1024];
+        for (int n = in.read(data); n >= 0; n = in.read(data)) {
+            // handle n bytes of output
+        }
+    }
+    process.waitFor();
+}
+```
+
+- `new TtyUsb(context, device)` opens the adapter. It throws `IOException` if that fails.
+- `command(...)` returns a `ProcessBuilder`. The program it starts runs under PRoot and sees the adapter at `/dev/ttyUSB0`.
+- Stop your commands before `close()`. `close()` throws `IOException` if the bridge had failed.
+- Use one `TtyUsb` at a time.
+
+A complete app is in [`android/sample`](android/sample).
+
+### Building from source
+
+On x86_64 Linux, with Java 17, Gradle 8.9, the Android SDK and NDK, `git`, `make`, `curl`, `python3`, Rust and BoltFFI:
+
+```sh
+rustup target add aarch64-linux-android
+cargo install boltffi_cli --version 0.33.2 --locked
+ANDROID_NDK_ROOT=/path/to/ndk sh proot/build-android.sh
+gradle -p android :ttyusb:assembleRelease
+```
+
+The AAR is written to `android/ttyusb/build/outputs/aar/`.
+
+</details>
+
 ## License
 
-GPL-2.0-or-later. `proot/build.sh` builds a modified copy of [termux/proot](https://github.com/termux/proot).
+GPL-2.0-or-later. `proot/build.sh` and `proot/build-android.sh` build a modified copy of [termux/proot](https://github.com/termux/proot). The AAR includes it, so apps that ship the AAR must meet the GPL terms.
