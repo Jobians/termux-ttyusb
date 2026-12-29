@@ -29,18 +29,26 @@ public class MainActivity extends Activity {
 
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setFitsSystemWindows(true);
         layout.setPadding(24, 24, 24, 24);
 
         status = new TextView(this);
         status.setText("● Disconnected");
         status.setTextColor(Color.RED);
-        status.setPadding(0, 0, 0, 20);
+        status.setPadding(0, 0, 0, 16);
 
         button = new Button(this);
         button.setText("Read Board");
 
         Button clear = new Button(this);
         clear.setText("Clear Output");
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.addView(button, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        buttons.addView(clear, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
         output = new TextView(this);
         output.setTextSize(13);
@@ -54,11 +62,13 @@ public class MainActivity extends Activity {
         scroll.setFillViewport(true);
         scroll.addView(output);
 
+        LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1);
+        scrollParams.topMargin = 16;
+
         layout.addView(status);
-        layout.addView(button);
-        layout.addView(clear);
-        layout.addView(scroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        layout.addView(buttons);
+        layout.addView(scroll, scrollParams);
 
         setContentView(layout);
         button.setOnClickListener(v -> read());
