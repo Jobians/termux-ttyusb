@@ -22,8 +22,8 @@ In Termux:
 
 ```sh
 pkg update
-curl -fLO https://github.com/Jobians/termux-ttyusb/releases/download/v0.3.1/termux-ttyusb_0.3.1_aarch64.deb
-apt install ./termux-ttyusb_0.3.1_aarch64.deb
+curl -fLO https://github.com/Jobians/termux-ttyusb/releases/download/v0.4.0/termux-ttyusb_0.4.0_aarch64.deb
+apt install ./termux-ttyusb_0.4.0_aarch64.deb
 ```
 
 Other versions are on the [Releases page](../../releases).
