@@ -22,40 +22,10 @@ jobs:
           mkdir out && chmod 777 out
           docker run --rm --security-opt seccomp=unconfined \
             -v "$PWD:/in:ro" -v "$PWD/out:/out" \
-            termux/termux-docker:aarch64 bash -c '
-              set -e
-              mkdir "$HOME/build"
-              cp -r /in/Cargo.* /in/src /in/proot "$HOME/build/"
-              cd "$HOME/build"
-              sh proot/build.sh
-              dpkg-query -W -f="\${Version}" libtalloc > /out/talloc.version
-              pkg install -y rust
-              cargo build --release
-              cp target/release/ttyusb proot/ttyusb-proot /out/
-              tar czf /out/source.tar.gz --exclude=.git --exclude="*.o" \
-                --exclude=ttyusb-proot Cargo.* src proot
-              cp Cargo.lock /out/
-              chmod 644 /out/*
-            '
+            termux/termux-docker:aarch64 bash /in/scripts/termux-build.sh
 
       - name: Make .deb
-        run: |
-          usr=pkg/data/data/com.termux/files/usr
-          mkdir -p "$usr/bin" "$usr/lib/termux-ttyusb" pkg/DEBIAN release
-          install -m 755 out/ttyusb out/ttyusb-proot "$usr/lib/termux-ttyusb/"
-          ln -s ../lib/termux-ttyusb/ttyusb "$usr/bin/ttyusb"
-          version=0.0.0
-          case "$GITHUB_REF" in refs/tags/v*) version=${GITHUB_REF_NAME#v} ;; esac
-          printf '%s\n' \
-            "Package: termux-ttyusb" \
-            "Version: $version" \
-            "Architecture: aarch64" \
-            "Maintainer: $GITHUB_REPOSITORY_OWNER" \
-            "Depends: libtalloc (>= $(cat out/talloc.version)), termux-api" \
-            "Description: Use a CH340, CP210x, FT232R or CDC-ACM USB serial device as /dev/ttyUSB0" \
-            > pkg/DEBIAN/control
-          dpkg-deb --root-owner-group -Zxz --build pkg "release/termux-ttyusb_${version}_aarch64.deb"
-          cp out/source.tar.gz release/
+        run: sh scripts/make-deb.sh
 
       - uses: actions/upload-artifact@v6
         with:
@@ -69,13 +39,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          prev=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_REF_NAME^" 2>/dev/null || true)
-          {
-            echo "64-bit ARM Termux, CH340 tested; CP210x, FT232R and CDC-ACM untested."
-            echo
-            git log --no-merges --invert-grep --grep='^Release ' --pretty='- %s' \
-              "${prev:+$prev..}$GITHUB_REF_NAME"
-          } > notes.md
+          sh scripts/release-notes.sh > notes.md
           gh release create "$GITHUB_REF_NAME" release/* \
             --title "$GITHUB_REF_NAME" \
             --notes-file notes.md
@@ -85,15 +49,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-      - run: rustup target add aarch64-linux-android
-      - run: cargo install boltffi_cli --version 0.33.2 --locked
+      - uses: ./.github/actions/setup-android
 
       - name: Build AAR
         run: |
@@ -101,18 +57,7 @@ jobs:
           gradle -p android :ttyusb:assembleRelease
 
       - name: Collect AAR and source
-        run: |
-          version=0.0.0
-          case "$GITHUB_REF" in refs/tags/v*) version=${GITHUB_REF_NAME#v} ;; esac
-          mkdir release
-          cp android/ttyusb/build/outputs/aar/ttyusb-release.aar "release/ttyusb-$version.aar"
-          # The exact patched PRoot and talloc that went into the AAR
-          rm -f proot/android-build/proot-src/src/proot proot/android-build/proot-src/src/loader/loader
-          tar czf "release/ttyusb-android-$version-source.tar.gz" \
-            --exclude=.git --exclude='*.o' --exclude='*.a' \
-            --exclude=android/ttyusb/src/main/jniLibs --exclude=android/.gradle \
-            --exclude='android/*/build' \
-            Cargo.* boltffi.toml LICENSE src proot android
+        run: sh scripts/package-android.sh
 
       - uses: actions/upload-artifact@v6
         with:
