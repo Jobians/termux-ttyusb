@@ -50,7 +50,7 @@ jobs:
             "Architecture: aarch64" \
             "Maintainer: $GITHUB_REPOSITORY_OWNER" \
             "Depends: libtalloc (>= $(cat out/talloc.version)), termux-api" \
-            "Description: Use a CH340, CP210x or CDC-ACM USB serial device as /dev/ttyUSB0" \
+            "Description: Use a CH340, CP210x, FT232R or CDC-ACM USB serial device as /dev/ttyUSB0" \
             > pkg/DEBIAN/control
           dpkg-deb --root-owner-group -Zxz --build pkg "release/termux-ttyusb_${version}_aarch64.deb"
           cp out/source.tar.gz release/
@@ -69,4 +69,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" release/* \
             --title "$GITHUB_REF_NAME" \
-            --notes "64-bit ARM Termux, CH340 tested; CP210x and CDC-ACM untested."
+            --notes "64-bit ARM Termux, CH340 tested; CP210x, FT232R and CDC-ACM untested."

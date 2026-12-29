@@ -1,6 +1,7 @@
 mod cdc;
 mod ch340;
 mod cp210x;
+mod ftdi;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +18,10 @@ pub trait Chip: Send + Sync {
     fn interfaces(&self) -> (u8, u8) {
         (0, 0)
     }
+    /// Bytes to drop from the start of every IN packet
+    fn status_bytes(&self) -> usize {
+        0
+    }
     /// Returns (IN address, OUT address, IN packet size)
     fn endpoints(&self, usb: &Interface) -> Result<(u8, u8, usize)>;
     fn init(&self, usb: &Interface) -> Result<()>;
@@ -30,6 +35,7 @@ pub fn detect(device: &Device) -> Result<Arc<dyn Chip>> {
     match (desc.vendor_id(), desc.product_id()) {
         (0x1a86, 0x7523) => Ok(Arc::new(ch340::Ch340)),
         (0x10c4, 0xea60) => Ok(Arc::new(cp210x::Cp210x)),
+        (0x0403, 0x6001) => Ok(Arc::new(ftdi::Ft232r)),
         // anything else is supported if it is a standard serial device
         (vendor, product) => match cdc::CdcAcm::find(device) {
             Some(cdc) => Ok(Arc::new(cdc)),

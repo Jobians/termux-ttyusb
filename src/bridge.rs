@@ -111,6 +111,7 @@ pub fn run(args: &[String]) -> Result<i32> {
         ep_in.submit(buf);
     }
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let skip = chip.status_bytes();
     thread::spawn(move || loop {
         let Some(done) = ep_in.wait_next_complete(Duration::from_secs(1)) else {
             continue;
@@ -119,15 +120,15 @@ pub fn run(args: &[String]) -> Result<i32> {
             eprintln!("USB read error: {e}");
             std::process::exit(1);
         }
-        let data = done.buffer.to_vec();
+        let data = done.buffer.get(skip..).unwrap_or_default().to_vec();
         ep_in.submit(done.buffer);
-        let _ = tx.send(data);
+        if !data.is_empty() {
+            let _ = tx.send(data);
+        }
     });
     thread::spawn(move || {
         for data in rx {
-            if !data.is_empty() {
-                log(format_args!("rx {} bytes", data.len()));
-            }
+            log(format_args!("rx {} bytes", data.len()));
             if let Err(e) = write_all(master, &data) {
                 eprintln!("pty write error: {e}");
                 std::process::exit(1);
