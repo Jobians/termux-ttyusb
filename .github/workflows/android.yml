@@ -1,0 +1,31 @@
+name: Android sample app
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: rustup target add aarch64-linux-android
+      - name: Build native libraries
+        run: ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME" sh proot/build-android.sh
+      - name: Build APK
+        run: gradle -p android :sample:assembleDebug
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ttyusb-sample-apk
+          path: android/sample/build/outputs/apk/debug/*.apk

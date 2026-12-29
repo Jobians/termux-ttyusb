@@ -1,0 +1,17 @@
+[package]
+name = "ttyusb-jni"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.21"
+ttyusb = { path = "../.." }
+
+[profile.release]
+strip = true
+
+[workspace]
