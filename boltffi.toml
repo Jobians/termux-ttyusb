@@ -9,3 +9,6 @@ cargo_args = ["--features=android"]
 
 [targets.android.kotlin]
 package = "io.ttyusb.ffi"
+
+[targets.android.link]
+extra_args = ["-Wl,-s", "-Wl,-z,max-page-size=16384"]
