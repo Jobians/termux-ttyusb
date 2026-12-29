@@ -1,8 +1,7 @@
 mod bridge;
-mod chip;
 mod launcher;
 
-pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+use ttyusb::{chip, Result};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

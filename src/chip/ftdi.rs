@@ -16,7 +16,7 @@ const DATA_8N1: u16 = 0x0008;
 const DATA_BREAK: u16 = 0x4000;
 
 /// 14-bit integer divisor, with the fraction in eighths above it
-fn divisor(baud: u32) -> u32 {
+pub fn divisor(baud: u32) -> u32 {
     const FRACTION: [u32; 8] = [0, 3, 2, 4, 1, 5, 6, 7];
     let eighths = (48_000_000 + baud) / (2 * baud); // rounded
     match eighths >> 3 | FRACTION[(eighths & 7) as usize] << 14 {

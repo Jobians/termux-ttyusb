@@ -9,7 +9,7 @@ use crate::Result;
 pub struct Ch340;
 
 /// Prescaler/divisor register value for a baud rate
-fn divisor(baud: u32) -> u16 {
+pub fn divisor(baud: u32) -> u16 {
     const CLOCK: u32 = 48_000_000;
     let div_of = |ps: u32, fact: u32| 1u32 << (12 - 3 * ps - fact);
     let ps = (0..4)

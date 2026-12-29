@@ -1,0 +1,27 @@
+name: Test
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo test
+
+  # Can the runner host a virtual USB device? Needed for the fake adapters.
+  vhci-probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Load vhci-hcd
+        run: |
+          uname -r
+          if ! sudo modprobe vhci-hcd; then
+            sudo apt-get update
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+            sudo modprobe vhci-hcd
+          fi
+          ls -d /sys/devices/platform/vhci_hcd*

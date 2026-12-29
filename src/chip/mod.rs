@@ -1,7 +1,7 @@
 mod cdc;
-mod ch340;
+pub mod ch340;
 mod cp210x;
-mod ftdi;
+pub mod ftdi;
 
 use std::sync::Arc;
 use std::time::Duration;
