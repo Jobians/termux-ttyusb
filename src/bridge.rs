@@ -1,10 +1,14 @@
+//! Connects a USB serial adapter to a pty. Never exits the process.
 use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::os::fd::{FromRawFd, OwnedFd};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{mpsc, Arc};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, OnceLock};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use std::{env, ffi::CStr, fs, io, mem, ptr, thread};
+use std::{ffi::CStr, fs, io, mem, ptr};
 
 use nusb::transfer::{Bulk, In, Out};
 use nusb::MaybeFuture;
@@ -28,11 +32,19 @@ fn check(r: libc::c_int) -> io::Result<libc::c_int> {
 }
 
 /// Returns (master, slave, slave path)
-fn open_pty() -> Result<(libc::c_int, libc::c_int, String)> {
+fn open_pty() -> Result<(OwnedFd, OwnedFd, String)> {
     unsafe {
         let (mut master, mut slave) = (0, 0);
         check(libc::openpty(&mut master, &mut slave, ptr::null_mut(),
                             ptr::null_mut(), ptr::null_mut()))?;
+        // Owned at once, so that every error path closes them
+        let owned = (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave));
+        // Non-blocking, so that a full pty cannot delay shutdown
+        let flags = check(libc::fcntl(master, libc::F_GETFL))?;
+        check(libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK))?;
+        for fd in [master, slave] {
+            check(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC))?;
+        }
         let mut t: libc::termios = mem::zeroed();
         check(libc::tcgetattr(slave, &mut t))?;
         libc::cfmakeraw(&mut t);
@@ -44,7 +56,7 @@ fn open_pty() -> Result<(libc::c_int, libc::c_int, String)> {
             return Err("cannot get pty name".into());
         }
         let path = CStr::from_ptr(name.as_ptr()).to_str()?.to_string();
-        Ok((master, slave, path))
+        Ok((owned.0, owned.1, path))
     }
 }
 
@@ -57,24 +69,107 @@ fn pty_speed(slave: libc::c_int) -> Option<u32> {
     SPEEDS.iter().find(|s| s.0 == speed).map(|s| s.1)
 }
 
-fn write_all(fd: libc::c_int, mut data: &[u8]) -> io::Result<()> {
-    while !data.is_empty() {
+/// Shared by the worker threads: the stop flag and the first failure
+#[derive(Default)]
+struct State {
+    stop: AtomicBool,
+    error: OnceLock<String>,
+}
+
+impl State {
+    fn running(&self) -> bool {
+        !self.stop.load(Ordering::SeqCst)
+    }
+    fn fail(&self, error: String) {
+        let _ = self.error.set(error);
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+fn wait_fd(fd: libc::c_int, events: libc::c_short) -> bool {
+    let mut p = libc::pollfd { fd, events, revents: 0 };
+    unsafe { libc::poll(&mut p, 1, 10) > 0 }
+}
+
+fn write_all(fd: libc::c_int, mut data: &[u8], state: &State) -> io::Result<()> {
+    while !data.is_empty() && state.running() {
         let n = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
-        if n < 0 {
-            return Err(io::Error::last_os_error());
+        if n >= 0 {
+            data = &data[n as usize..];
+            continue;
         }
-        data = &data[n as usize..];
+        let e = io::Error::last_os_error();
+        match e.kind() {
+            io::ErrorKind::WouldBlock => drop(wait_fd(fd, libc::POLLOUT)),
+            io::ErrorKind::Interrupted => {}
+            _ => return Err(e),
+        }
     }
     Ok(())
 }
 
-pub fn run(args: &[String]) -> Result<i32> {
-    let port_file = env::var("TTYUSB_PORT_FILE")?;
-    let parent: libc::pid_t = env::var("TTYUSB_PARENT")?.parse()?;
-    let fd: i32 = args.first().ok_or("no USB file descriptor")?.parse()?;
+/// A running bridge. Dropping it stops the threads and releases the adapter.
+pub struct Bridge {
+    port: String,
+    socket: PathBuf,
+    state: Arc<State>,
+    threads: Vec<JoinHandle<()>>,
+    // Closed only after the threads are joined
+    _master: OwnedFd,
+    _slave: OwnedFd,
+}
 
-    // Safety: termux-usb passes us ownership of this open descriptor
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+impl Bridge {
+    /// Path of the pty that stands for the serial port
+    pub fn port(&self) -> &str {
+        &self.port
+    }
+
+    /// False once a worker thread has failed
+    pub fn is_running(&self) -> bool {
+        self.state.running()
+    }
+
+    /// Stops the bridge and reports why it failed, if it did
+    pub fn stop(mut self) -> Result<()> {
+        self.shut_down();
+        match self.state.error.get() {
+            Some(e) => Err(e.clone().into()),
+            None => Ok(()),
+        }
+    }
+
+    fn shut_down(&mut self) {
+        self.state.stop.store(true, Ordering::SeqCst);
+        for t in self.threads.drain(..) {
+            if t.join().is_err() {
+                self.state.fail("bridge thread panicked".into());
+            }
+        }
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.shut_down();
+        let _ = fs::remove_file(&self.socket);
+    }
+}
+
+/// One request: command, 7 digits, newline
+fn request(conn: &mut UnixStream) -> Option<(u8, u32)> {
+    conn.set_nonblocking(false).ok()?;
+    conn.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+    conn.set_write_timeout(Some(Duration::from_secs(1))).ok()?;
+    let mut msg = [0u8; 9];
+    conn.read_exact(&mut msg).ok()?;
+    let value = std::str::from_utf8(&msg[1..8]).ok()?.parse().ok()?;
+    Some((msg[0], value))
+}
+
+/// Takes ownership of an open USB device descriptor. `socket` is where
+/// ttyusb-proot sends requests; it must be in a directory private to the app.
+pub fn start(fd: OwnedFd, socket: &Path, debug: bool) -> Result<Bridge> {
     let device = nusb::Device::from_fd(fd).wait()?;
     let desc = device.device_descriptor();
     let chip = chip::detect(&device)?;
@@ -87,12 +182,11 @@ pub fn run(args: &[String]) -> Result<i32> {
         device.detach_and_claim_interface(data_number).wait()?
     };
 
-    // Event log, off unless TTYUSB_DEBUG=1
-    let debug = env::var("TTYUSB_DEBUG").is_ok_and(|v| v == "1");
-    let start = Instant::now();
+    // Event log
+    let started = Instant::now();
     let log = move |event: std::fmt::Arguments| {
         if debug {
-            eprintln!("[{:.3}] {event}", start.elapsed().as_secs_f64());
+            eprintln!("[{:.3}] {event}", started.elapsed().as_secs_f64());
         }
     };
 
@@ -103,64 +197,100 @@ pub fn run(args: &[String]) -> Result<i32> {
     chip.set_lines(&usb, false, false)?;
 
     let (addr_in, addr_out, size) = chip.endpoints(&data_usb)?;
+    let mut ep_in = data_usb.endpoint::<Bulk, In>(addr_in)?;
+    let mut ep_out = data_usb.endpoint::<Bulk, Out>(addr_out)?;
+
+    let server = UnixListener::bind(socket)
+        .map_err(|e| format!("cannot create {}: {e}", socket.display()))?;
+    // From here on, dropping `bridge` cleans up after an error
+    let mut bridge = Bridge {
+        port: path,
+        socket: socket.to_path_buf(),
+        state: Arc::default(),
+        threads: Vec::new(),
+        _master: master,
+        _slave: slave,
+    };
+    fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
+    server.set_nonblocking(true)?;
+    let master = bridge._master.as_raw_fd();
+    let slave = bridge._slave.as_raw_fd();
 
     // USB to pty: keep many reads queued so the chip never overflows
-    let mut ep_in = data_usb.endpoint::<Bulk, In>(addr_in)?;
     for _ in 0..64 {
         let buf = ep_in.allocate(size);
         ep_in.submit(buf);
     }
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     let skip = chip.status_bytes();
-    thread::spawn(move || loop {
-        let Some(done) = ep_in.wait_next_complete(Duration::from_secs(1)) else {
-            continue;
-        };
-        if let Err(e) = done.status {
-            eprintln!("USB read error: {e}");
-            std::process::exit(1);
-        }
-        let data = done.buffer.get(skip..).unwrap_or_default().to_vec();
-        ep_in.submit(done.buffer);
-        if !data.is_empty() {
-            let _ = tx.send(data);
-        }
-    });
-    thread::spawn(move || {
-        for data in rx {
-            log(format_args!("rx {} bytes", data.len()));
-            if let Err(e) = write_all(master, &data) {
-                eprintln!("pty write error: {e}");
-                std::process::exit(1);
+    let state = Arc::clone(&bridge.state);
+    bridge.threads.push(thread::spawn(move || {
+        while state.running() {
+            let Some(done) = ep_in.wait_next_complete(Duration::from_millis(100)) else {
+                continue;
+            };
+            if let Err(e) = done.status {
+                state.fail(format!("USB read error: {e}"));
+                break;
+            }
+            let data = done.buffer.get(skip..).unwrap_or_default().to_vec();
+            ep_in.submit(done.buffer);
+            if !data.is_empty() {
+                let _ = tx.send(data);
             }
         }
-    });
+        // Finish every transfer, so that the interface can be claimed again
+        ep_in.cancel_all();
+        while ep_in.pending() > 0 {
+            if ep_in.wait_next_complete(Duration::from_secs(1)).is_none() {
+                break;
+            }
+        }
+    }));
+    let state = Arc::clone(&bridge.state);
+    bridge.threads.push(thread::spawn(move || {
+        // Ends when the reader drops the sender
+        for data in rx {
+            log(format_args!("rx {} bytes", data.len()));
+            if let Err(e) = write_all(master, &data, &state) {
+                state.fail(format!("pty write error: {e}"));
+                break;
+            }
+        }
+    }));
 
     // Line, break and custom speed requests from ttyusb-proot
-    let server = TcpListener::bind("127.0.0.1:2218")?;
     let (lines_chip, lines_usb) = (Arc::clone(&chip), usb.clone());
     let custom = Arc::new(AtomicU32::new(0));
     let requested = Arc::clone(&custom);
-    thread::spawn(move || {
-        for mut conn in server.incoming().flatten() {
-            let mut msg = [0u8; 9]; // command, 7 digits, newline
-            if conn.read_exact(&mut msg).is_err() {
-                continue;
-            }
-            let number = std::str::from_utf8(&msg[1..8]).ok();
-            let Some(value) = number.and_then(|n| n.parse::<u32>().ok()) else {
+    let state = Arc::clone(&bridge.state);
+    bridge.threads.push(thread::spawn(move || {
+        while state.running() {
+            let mut conn = match server.accept() {
+                Ok((conn, _)) => conn,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    wait_fd(server.as_raw_fd(), libc::POLLIN);
+                    continue;
+                }
+                Err(e) => {
+                    state.fail(format!("socket error: {e}"));
+                    break;
+                }
+            };
+            let Some((command, value)) = request(&mut conn) else {
                 continue;
             };
-            match msg[0] {
-                b'L' => log(format_args!("DTR={} RTS={}", value & 1, value >> 1 & 1)),
-                b'B' => log(format_args!("break {}", if value != 0 { "on" } else { "off" })),
-                b'S' => log(format_args!("custom speed requested: {value}")),
-                _ => {}
-            }
-            let done = match msg[0] {
-                b'L' => lines_chip.set_lines(&lines_usb, value & 1 != 0, value & 2 != 0),
-                b'B' => lines_chip.set_break(&lines_usb, value != 0),
+            let done = match command {
+                b'L' => {
+                    log(format_args!("DTR={} RTS={}", value & 1, value >> 1 & 1));
+                    lines_chip.set_lines(&lines_usb, value & 1 != 0, value & 2 != 0)
+                }
+                b'B' => {
+                    log(format_args!("break {}", if value != 0 { "on" } else { "off" }));
+                    lines_chip.set_break(&lines_usb, value != 0)
+                }
                 b'S' => {
+                    log(format_args!("custom speed requested: {value}"));
                     requested.store(value, Ordering::SeqCst);
                     Ok(())
                 }
@@ -171,41 +301,55 @@ pub fn run(args: &[String]) -> Result<i32> {
                 Err(e) => eprintln!("USB control error: {e}"),
             }
         }
-    });
+    }));
 
-    let tmp = format!("{port_file}.tmp");
-    fs::write(&tmp, &path)?;
-    fs::rename(&tmp, &port_file)?;
-
-    // pty to USB, baud changes, and exit when the launcher is gone
-    let mut ep_out = data_usb.endpoint::<Bulk, Out>(addr_out)?;
-    let mut baud = 115200;
-    let mut data = [0u8; 4096];
-    while unsafe { libc::kill(parent, 0) } == 0 {
-        let mut p = libc::pollfd { fd: master, events: libc::POLLIN, revents: 0 };
-        let ready = unsafe { libc::poll(&mut p, 1, 10) };
-        // A custom rate has no termios code, so it comes from ttyusb-proot
-        let new = pty_speed(slave).unwrap_or_else(|| custom.load(Ordering::SeqCst));
-        if new != 0 && new != baud {
-            log(format_args!("baud {baud} -> {new}"));
-            // A rate the chip rejects must not stop the bridge
-            if let Err(e) = chip.set_baud(&usb, new) {
-                eprintln!("cannot set {new} baud: {e}");
+    // pty to USB and baud changes
+    let state = Arc::clone(&bridge.state);
+    bridge.threads.push(thread::spawn(move || {
+        let mut baud = 115200;
+        let mut data = [0u8; 4096];
+        while state.running() {
+            let ready = wait_fd(master, libc::POLLIN);
+            // A custom rate has no termios code, so it comes from ttyusb-proot
+            let new = pty_speed(slave).unwrap_or_else(|| custom.load(Ordering::SeqCst));
+            if new != 0 && new != baud {
+                log(format_args!("baud {baud} -> {new}"));
+                // A rate the chip rejects must not stop the bridge
+                if let Err(e) = chip.set_baud(&usb, new) {
+                    eprintln!("cannot set {new} baud: {e}");
+                }
+                baud = new;
             }
-            baud = new;
-        }
-        if ready > 0 {
+            if !ready {
+                continue;
+            }
             let n = unsafe { libc::read(master, data.as_mut_ptr().cast(), data.len()) };
             if n <= 0 {
+                let e = io::Error::last_os_error();
+                if n < 0 && e.kind() == io::ErrorKind::WouldBlock {
+                    continue;
+                }
+                state.fail(format!("pty read error: {e}"));
                 break;
             }
             log(format_args!("tx {n} bytes"));
             ep_out.submit(data[..n as usize].to_vec().into());
-            ep_out
-                .wait_next_complete(Duration::from_secs(5))
-                .ok_or("USB write timed out")?
-                .status?;
+            let sent = match ep_out.wait_next_complete(Duration::from_secs(5)) {
+                Some(done) => done.status.map_err(|e| format!("USB write error: {e}")),
+                None => Err("USB write timed out".to_string()),
+            };
+            if let Err(e) = sent {
+                state.fail(e);
+                break;
+            }
         }
-    }
-    Ok(0)
+        ep_out.cancel_all();
+        while ep_out.pending() > 0 {
+            if ep_out.wait_next_complete(Duration::from_secs(1)).is_none() {
+                break;
+            }
+        }
+    }));
+
+    Ok(bridge)
 }

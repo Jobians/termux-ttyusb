@@ -1,9 +1,7 @@
 /* PRoot extension: serial control lines for the bridge's virtual port.
  * GPL-2.0-or-later, like PRoot. */
-#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <netinet/in.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +10,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <talloc.h>
 #include <unistd.h>
 
@@ -53,20 +52,24 @@ static bool is_fake(const Tracee *tracee, int fd)
 /* Commands: L = DTR (1) and RTS (2), B = break on/off, S = custom speed */
 static void notify(char command, unsigned int value)
 {
-	struct sockaddr_in sa;
+	const char *path = getenv("TTYUSB_SOCKET");
+	struct sockaddr_un sa;
 	struct timeval wait = { 2, 0 };
 	char msg[16], ack;
 	int n, s;
 
+	if (!path || strlen(path) >= sizeof sa.sun_path) {
+		fprintf(stderr, "fake_serial: TTYUSB_SOCKET is unset or too long\n");
+		return;
+	}
 	memset(&sa, 0, sizeof sa);
-	sa.sin_family = AF_INET;
-	sa.sin_port = htons(2218);
-	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sa.sun_family = AF_UNIX;
+	strcpy(sa.sun_path, path);
 	if (value > 9999999)
 		value = 9999999;
 	n = snprintf(msg, sizeof msg, "%c%07u\n", command, value);
 
-	s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (s >= 0)
 		setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
 	if (s < 0 || connect(s, (struct sockaddr *)&sa, sizeof sa)
@@ -137,6 +140,18 @@ static int set_termios2(Tracee *tracee, word_t addr, word_t plain)
 	return 0;
 }
 
+/* Android 11 and older may refuse TCSETSF to apps: flush the input, then
+ * let the kernel run TCSETSW */
+static void flush_input(Tracee *tracee)
+{
+	int fd = open(getenv("FAKE_TTY"), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+
+	if (fd < 0 || ioctl(fd, TCFLSH, 0 /* TCIFLUSH */) < 0)
+		fprintf(stderr, "fake_serial: cannot flush input\n");
+	if (fd >= 0)
+		close(fd);
+}
+
 /* Returns 1 if handled, 0 to let the kernel run it, -errno on error */
 static int emulate(Tracee *tracee)
 {
@@ -186,7 +201,12 @@ static int emulate(Tracee *tracee)
 	case FAKE_TCSETSW2:
 		return set_termios2(tracee, addr, TCSETSW);
 	case FAKE_TCSETSF2:
-		return set_termios2(tracee, addr, TCSETSF);
+		flush_input(tracee);
+		return set_termios2(tracee, addr, TCSETSW);
+	case TCSETSF:
+		flush_input(tracee);
+		poke_reg(tracee, SYSARG_2, TCSETSW);
+		return 0;
 	case TIOCMGET:
 		status = write_data(tracee, addr, &lines, sizeof lines);
 		return status < 0 ? status : 1;

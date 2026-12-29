@@ -1,7 +1,7 @@
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
-use std::{env, fs, net::TcpListener, thread};
+use std::{env, fs, thread};
 
 use crate::Result;
 
@@ -52,12 +52,17 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
         Some(d) => d,
         None => find_device()?,
     };
-    TcpListener::bind("127.0.0.1:2218").map_err(|_| "port 2218 is busy (old bridge running?)")?;
+    // An older ttyusb-proot would still use TCP and fail halfway through
+    if !fs::read(&proot)?.windows(13).any(|w| w == b"TTYUSB_SOCKET") {
+        return Err("ttyusb-proot is out of date, run proot/build.sh again".into());
+    }
 
     let pid = std::process::id();
     let port_file = env::temp_dir().join(format!("ttyusb-{pid}.port"));
+    let socket = env::temp_dir().join(format!("ttyusb-{pid}.sock"));
     let log_file = env::temp_dir().join("ttyusb.log");
     let _ = fs::remove_file(&port_file);
+    let _ = fs::remove_file(&socket);
     let log = fs::File::create(&log_file)?;
 
     let mut bridge = Command::new("termux-usb")
@@ -65,6 +70,7 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
         .arg(&me)
         .arg(&device)
         .env("TTYUSB_PORT_FILE", &port_file)
+        .env("TTYUSB_SOCKET", &socket)
         .env("TTYUSB_PARENT", pid.to_string())
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
@@ -86,6 +92,7 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
         .arg(format!("{port}:/dev/ttyUSB0"))
         .args(&args)
         .env("FAKE_TTY", &port)
+        .env("TTYUSB_SOCKET", &socket)
         .env("PROOT_TMP_DIR", env::temp_dir())
         .status();
 

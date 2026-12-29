@@ -93,7 +93,7 @@ Stay in Termux until the command finishes, so Android does not kill or pause it,
 ## Troubleshooting
 
 - **`no USB device found`**: check the cable and OTG adapter. Some cables only charge.
-- **`port 2218 is busy`**: another `ttyusb` is still running. Close it and try again.
+- **`ttyusb-proot is out of date`**: run `sh proot/build.sh` again, so that it matches `ttyusb`.
 - **`bridge did not start`**: read the message below it, and check that the Termux:API app is installed.
 - **ESP32: `Failed to connect` from esptool**: hold **BOOT**, tap **EN**, release **BOOT**, and add `--before no-reset`.
 - **`Failed to get VID/PID`**: this note from esptool is harmless.
