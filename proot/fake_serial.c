@@ -152,7 +152,8 @@ static int emulate(Tracee *tracee)
 	if (num == PR_flock)
 		return 1;
 
-	request = (unsigned int) peek_reg(tracee, CURRENT, SYSARG_2);
+	/* ORIGINAL: PRoot may already have rewritten TCGETS2 and friends */
+	request = (unsigned int) peek_reg(tracee, ORIGINAL, SYSARG_2);
 	addr = peek_reg(tracee, CURRENT, SYSARG_3);	/* or a plain number */
 
 	switch (request) {
