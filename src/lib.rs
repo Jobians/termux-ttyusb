@@ -1,6 +1,7 @@
 //! The adapter drivers, as a library so that tests can reach them
 pub mod bridge;
 pub mod chip;
+mod pty;
 
 #[cfg(feature = "android")]
 boltffi::scaffolding!();
