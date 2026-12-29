@@ -79,3 +79,48 @@ jobs:
           gh release create "$GITHUB_REF_NAME" release/* \
             --title "$GITHUB_REF_NAME" \
             --notes-file notes.md
+
+  android:
+    needs: aarch64 # creates the release this job uploads to
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: rustup target add aarch64-linux-android
+      - run: cargo install boltffi_cli --version 0.33.2 --locked
+
+      - name: Build AAR
+        run: |
+          ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME" sh proot/build-android.sh
+          gradle -p android :ttyusb:assembleRelease
+
+      - name: Collect AAR and source
+        run: |
+          version=0.0.0
+          case "$GITHUB_REF" in refs/tags/v*) version=${GITHUB_REF_NAME#v} ;; esac
+          mkdir release
+          cp android/ttyusb/build/outputs/aar/ttyusb-release.aar "release/ttyusb-$version.aar"
+          # The exact patched PRoot and talloc that went into the AAR
+          rm -f proot/android-build/proot-src/src/proot proot/android-build/proot-src/src/loader/loader
+          tar czf "release/ttyusb-android-$version-source.tar.gz" \
+            --exclude=.git --exclude='*.o' --exclude='*.a' \
+            --exclude=android/ttyusb/src/main/jniLibs --exclude=android/.gradle \
+            --exclude='android/*/build' \
+            Cargo.* boltffi.toml LICENSE src proot android
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ttyusb-android
+          path: release/*
+
+      - name: Add to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" release/*
