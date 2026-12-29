@@ -3,19 +3,24 @@ package io.ttyusb.sample;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Typeface;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
 import android.os.Bundle;
-import android.graphics.Color;
-import android.graphics.Typeface;
-import android.widget.*;
-
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import io.ttyusb.TtyUsb;
 import java.io.InputStream;
 
 public class MainActivity extends Activity {
-    private TextView output, status;
+    private TextView output;
+    private TextView status;
+    private ScrollView scroll;
     private Button button;
 
     @Override
@@ -24,19 +29,12 @@ public class MainActivity extends Activity {
 
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(24, 40, 24, 24);
-        layout.setBackgroundColor(Color.rgb(245, 247, 250));
-
-        TextView title = new TextView(this);
-        title.setText("USB Serial Monitor");
-        title.setTextSize(22);
-        title.setTextColor(Color.BLACK);
-        title.setTypeface(null, Typeface.BOLD);
+        layout.setPadding(24, 24, 24, 24);
 
         status = new TextView(this);
         status.setText("● Disconnected");
         status.setTextColor(Color.RED);
-        status.setPadding(0, 20, 0, 20);
+        status.setPadding(0, 0, 0, 20);
 
         button = new Button(this);
         button.setText("Read Board");
@@ -46,41 +44,39 @@ public class MainActivity extends Activity {
 
         output = new TextView(this);
         output.setTextSize(13);
-        output.setTextColor(Color.rgb(0, 180, 80));
+        output.setTextColor(Color.rgb(0, 220, 100));
         output.setTypeface(Typeface.MONOSPACE);
         output.setTextIsSelectable(true);
         output.setPadding(12, 12, 12, 12);
-        output.setBackgroundColor(Color.rgb(25, 30, 35));
+        output.setBackgroundColor(Color.rgb(18, 22, 26));
 
-        ScrollView scroll = new ScrollView(this);
+        scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
         scroll.addView(output);
 
-        layout.addView(title);
         layout.addView(status);
         layout.addView(button);
         layout.addView(clear);
-        layout.addView(scroll,
-                new LinearLayout.LayoutParams(-1, 0, 1));
+        layout.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
 
         setContentView(layout);
-
         button.setOnClickListener(v -> read());
-
         clear.setOnClickListener(v -> output.setText(""));
     }
 
     private void show(String text) {
-        runOnUiThread(() -> output.append(text));
+        runOnUiThread(() -> {
+            output.append(text);
+            scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        });
     }
 
     private void read() {
         output.setText("");
 
-        UsbManager manager = (UsbManager)
-                getSystemService(USB_SERVICE);
-
-        UsbDevice device = manager.getDeviceList()
-                .values().stream().findFirst().orElse(null);
+        UsbManager manager = (UsbManager) getSystemService(USB_SERVICE);
+        UsbDevice device = manager.getDeviceList().values().stream().findFirst().orElse(null);
 
         if (device == null) {
             show("No USB device found\n");
@@ -88,17 +84,9 @@ public class MainActivity extends Activity {
         }
 
         if (!manager.hasPermission(device)) {
-            int flags = Build.VERSION.SDK_INT >= 31
-                    ? PendingIntent.FLAG_MUTABLE : 0;
-
-            Intent intent = new Intent(
-                    "io.ttyusb.sample.USB")
-                    .setPackage(getPackageName());
-
-            manager.requestPermission(device,
-                    PendingIntent.getBroadcast(
-                            this, 0, intent, flags));
-
+            int flags = Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+            Intent intent = new Intent("io.ttyusb.sample.USB").setPackage(getPackageName());
+            manager.requestPermission(device, PendingIntent.getBroadcast(this, 0, intent, flags));
             show("Allow USB access, then tap Read Board again\n");
             return;
         }
@@ -109,26 +97,20 @@ public class MainActivity extends Activity {
 
         new Thread(() -> {
             try (TtyUsb tty = new TtyUsb(this, device)) {
-
                 Process process = tty.command(
-                        "/system/bin/toybox",
-                        "timeout", "10",
-                        "/system/bin/toybox",
-                        "cat", "/dev/ttyUSB0")
-                        .redirectErrorStream(true).start();
+                        "/system/bin/toybox", "timeout", "10",
+                        "/system/bin/toybox", "cat", "/dev/ttyUSB0")
+                        .redirectErrorStream(true)
+                        .start();
 
                 try (InputStream in = process.getInputStream()) {
                     byte[] data = new byte[1024];
-
-                    for (int n = in.read(data);
-                         n >= 0;
-                         n = in.read(data)) {
+                    for (int n = in.read(data); n >= 0; n = in.read(data)) {
                         show(new String(data, 0, n));
                     }
                 }
 
                 show("\nexit " + process.waitFor() + "\n");
-
             } catch (Exception | UnsatisfiedLinkError e) {
                 show("\n" + e + "\n");
             }
@@ -138,7 +120,6 @@ public class MainActivity extends Activity {
                 status.setText("● Disconnected");
                 status.setTextColor(Color.RED);
             });
-
         }).start();
     }
 }
