@@ -22,8 +22,8 @@ In Termux:
 
 ```sh
 pkg update
-curl -fLO https://github.com/Jobians/termux-ttyusb/releases/download/v0.4.0/termux-ttyusb_0.4.0_aarch64.deb
-apt install ./termux-ttyusb_0.4.0_aarch64.deb
+curl -fLO https://github.com/Jobians/termux-ttyusb/releases/download/v0.4.1/termux-ttyusb_0.4.1_aarch64.deb
+apt install ./termux-ttyusb_0.4.1_aarch64.deb
 ```
 
 Other versions are on the [Releases page](../../releases).
@@ -123,7 +123,19 @@ This also logs speed changes, DTR/RTS, break and byte counts (not the data itsel
 
 ### Setup
 
-Put the AAR in `app/libs/`, then add to `app/build.gradle`:
+Add JitPack to `settings.gradle`:
+
+```groovy
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        maven { url = "https://jitpack.io" }
+    }
+}
+```
+
+Then add to `app/build.gradle`:
 
 ```groovy
 android {
@@ -138,8 +150,7 @@ android {
 }
 
 dependencies {
-    implementation files("libs/ttyusb-<version>.aar")
-    implementation "org.jetbrains.kotlin:kotlin-stdlib:2.0.21"
+    implementation "com.github.Jobians:termux-ttyusb:v<version>"
 }
 ```
 
