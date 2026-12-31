@@ -1,10 +1,12 @@
 #!/bin/sh
+# Installs the release AAR into the local Maven repository.
+# JitPack sets GROUP, ARTIFACT and VERSION (the tag, such as v0.4.1).
 set -eu
 
 curl -fL --retry 3 -o ttyusb.aar \
     "https://github.com/Jobians/termux-ttyusb/releases/download/$VERSION/ttyusb-${VERSION#v}.aar"
 
-cat > pom.xml <<POM
+cat > release.pom <<POM
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
   <groupId>$GROUP</groupId>
@@ -24,4 +26,4 @@ cat > pom.xml <<POM
 </project>
 POM
 
-mvn install:install-file -Dfile=ttyusb.aar -DpomFile=pom.xml
+mvn install:install-file -Dfile=ttyusb.aar -DpomFile=release.pom
